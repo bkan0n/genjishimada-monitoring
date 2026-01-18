@@ -1,0 +1,426 @@
+// =============================================================================
+// GRAFANA ALLOY CONFIGURATION
+// =============================================================================
+// This single file configures ALL telemetry collection:
+// - Metrics from Docker containers (via cAdvisor)
+// - Metrics from the host system (node_exporter built-in)
+// - Logs from Docker containers
+// - Logs from host system services (journald, log files)
+// =============================================================================
+
+// =============================================================================
+// SECTION 1: LOGGING CONFIGURATION
+// =============================================================================
+// Configure Alloy's own logging behavior
+// =============================================================================
+
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+// =============================================================================
+// SECTION 2: METRICS COLLECTION
+// =============================================================================
+
+// ---------------------------------------------------------------------------
+// 2.1: Prometheus Remote Write - Where metrics go
+// ---------------------------------------------------------------------------
+// Alloy has a built-in metrics database, but you can also remote write
+// to external systems like Grafana Cloud, Mimir, or Prometheus
+// ---------------------------------------------------------------------------
+
+prometheus.remote_write "default" {
+  endpoint {
+    url = "http://prometheus:9090/api/v1/write"
+    
+    // For external remote write (Grafana Cloud, Mimir):
+    // url = "https://prometheus-prod-01-eu-west-0.grafana.net/api/prom/push"
+    // basic_auth {
+    //   username = "your-username"
+    //   password = "your-api-key"
+    // }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2.2: cAdvisor Scrape - Container Metrics
+// ---------------------------------------------------------------------------
+// Scrapes metrics from cAdvisor for all Docker container stats
+// ---------------------------------------------------------------------------
+
+prometheus.scrape "cadvisor" {
+  targets = [{
+    __address__ = "cadvisor:8080",
+  }]
+  forward_to      = [prometheus.relabel.cadvisor.receiver]
+  job_name        = "cadvisor"
+  scrape_interval = "15s"
+  metrics_path    = "/metrics"
+}
+
+// Relabel and filter cAdvisor metrics to reduce noise
+prometheus.relabel "cadvisor" {
+  forward_to = [prometheus.remote_write.default.receiver]
+  
+  // Keep only containers with actual images (not pause containers)
+  rule {
+    source_labels = ["image"]
+    regex         = ".+"
+    action        = "keep"
+  }
+  
+  // Extract clean container name (handles both /name and name formats)
+  rule {
+    source_labels = ["name"]
+    regex         = "/?(.+)"
+    target_label  = "container"
+    replacement   = "$1"
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2.3: Node Exporter - Host System Metrics
+// ---------------------------------------------------------------------------
+// Built into Alloy! No separate node_exporter container needed
+// ---------------------------------------------------------------------------
+
+prometheus.exporter.unix "host" {
+  // Use the mounted host filesystem paths
+  procfs_path = "/host/proc"
+  sysfs_path  = "/host/sys"
+  rootfs_path = "/host/root"
+  
+  // Enable specific collectors
+  enable_collectors = [
+    "cpu",
+    "diskstats",
+    "filesystem",
+    "loadavg",
+    "meminfo",
+    "netdev",
+    "os",
+    "time",
+    "uname",
+    "vmstat",
+  ]
+  
+  // Filesystem collector configuration
+  filesystem {
+    fs_types_exclude     = "^(autofs|binfmt_misc|cgroup|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|mqueue|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|sysfs|tracefs)$"
+    mount_points_exclude = "^/(dev|proc|sys|run|var/lib/docker/.+)($|/)"
+  }
+}
+
+prometheus.scrape "node" {
+  targets    = prometheus.exporter.unix.host.targets
+  forward_to = [prometheus.relabel.node.receiver]
+  job_name   = "node"
+  scrape_interval = "15s"
+}
+
+prometheus.relabel "node" {
+  forward_to = [prometheus.remote_write.default.receiver]
+  
+  // Add hostname label
+  rule {
+    target_label = "instance"
+    replacement  = env("HOSTNAME")
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2.4: Alloy Self-Monitoring
+// ---------------------------------------------------------------------------
+// Scrape Alloy's own metrics
+// ---------------------------------------------------------------------------
+
+prometheus.scrape "alloy" {
+  targets = [{
+    __address__ = "localhost:12345",
+  }]
+  forward_to      = [prometheus.remote_write.default.receiver]
+  job_name        = "alloy"
+  scrape_interval = "15s"
+}
+
+// =============================================================================
+// SECTION 3: LOG COLLECTION
+// =============================================================================
+
+// ---------------------------------------------------------------------------
+// 3.1: Loki Write Endpoint - Where logs go
+// ---------------------------------------------------------------------------
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+    
+    // For Grafana Cloud:
+    // url = "https://logs-prod-006.grafana.net/loki/api/v1/push"
+    // basic_auth {
+    //   username = "your-username"
+    //   password = "your-api-key"
+    // }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3.2: Docker Container Logs
+// ---------------------------------------------------------------------------
+// Automatically discovers and collects logs from ALL Docker containers
+// ---------------------------------------------------------------------------
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+  
+  // Refresh container list every 5 seconds
+  refresh_interval = "5s"
+}
+
+// Relabel Docker container discovery targets
+discovery.relabel "docker_containers" {
+  targets = discovery.docker.containers.targets
+  
+  // Keep container name as a label
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  
+  // Keep container ID (short)
+  rule {
+    source_labels = ["__meta_docker_container_id"]
+    target_label  = "container_id"
+  }
+  
+  // Keep image name
+  rule {
+    source_labels = ["__meta_docker_container_image"]
+    target_label  = "image"
+  }
+  
+  // Add compose service name if available
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "compose_service"
+  }
+  
+  // Add compose project name if available
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "compose_project"
+  }
+  
+  // Set the job label
+  rule {
+    replacement  = "docker"
+    target_label = "job"
+  }
+
+  // Use container log path
+  rule {
+    source_labels = ["__meta_docker_container_id"]
+    target_label  = "__path__"
+    replacement   = "/var/lib/docker/containers/$1*/*.log"
+  }
+}
+
+// Collect Docker logs
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.docker_containers.output
+  forward_to = [loki.process.docker_logs.receiver]
+  
+  // Refresh container list every 5 seconds
+  refresh_interval = "5s"
+}
+
+// Process Docker logs - parse JSON format and add labels
+loki.process "docker_logs" {
+  forward_to = [loki.write.default.receiver]
+  
+  // Parse Docker JSON log format
+  stage.json {
+    expressions = {
+      log    = "log",
+      stream = "stream",
+      time   = "time",
+    }
+  }
+  
+  // Set the log line to just the log content
+  stage.output {
+    source = "log"
+  }
+  
+  // Add stream label (stdout/stderr)
+  stage.labels {
+    values = {
+      stream = "",
+    }
+  }
+  
+  // Parse timestamp
+  stage.timestamp {
+    source = "time"
+    format = "RFC3339Nano"
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3.3: Host System Logs - Journald
+// ---------------------------------------------------------------------------
+// Collects logs from systemd journal (sshd, systemd services, etc.)
+// Requires proper journal mounts in docker-compose.yml
+// ---------------------------------------------------------------------------
+
+loki.source.journal "systemd" {
+  forward_to = [loki.process.journald.receiver]
+  
+  // Maximum age of journal entries to read on startup
+  max_age = "12h"
+  
+  // Labels added to all journal entries
+  labels = {
+    job  = "systemd",
+    host = env("HOSTNAME"),
+  }
+  
+  // Read from both persistent and volatile journal locations
+  path = "/var/log/journal"
+  
+  // Relabel rules to extract useful metadata from journal entries
+  relabel_rules = loki.relabel.journal.rules
+}
+
+// Relabel journal entries to extract useful labels
+loki.relabel "journal" {
+  forward_to = []
+  
+  // Extract the systemd unit name
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  
+  // Extract the hostname
+  rule {
+    source_labels = ["__journal__hostname"]
+    target_label  = "hostname"
+  }
+  
+  // Extract the transport (how the log was received)
+  rule {
+    source_labels = ["__journal__transport"]
+    target_label  = "transport"
+  }
+  
+  // Extract priority/severity
+  rule {
+    source_labels = ["__journal_priority"]
+    target_label  = "priority"
+  }
+  
+  // Extract the syslog identifier (usually the service name)
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    target_label  = "syslog_identifier"
+  }
+  
+  // Extract user unit (for user services)
+  rule {
+    source_labels = ["__journal__systemd_user_unit"]
+    target_label  = "user_unit"
+  }
+}
+
+loki.process "journald" {
+  forward_to = [loki.write.default.receiver]
+  
+  // Drop empty log lines
+  stage.drop {
+    expression = "^\\s*$"
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3.4: Host Log Files - Non-Docker Services
+// ---------------------------------------------------------------------------
+// Collects logs from traditional log files on the host
+// Add paths for any services you want to monitor
+// ---------------------------------------------------------------------------
+
+local.file_match "host_logs" {
+  path_targets = [
+    // System logs
+    {__path__ = "/var/log/host/syslog", job = "syslog", host = env("HOSTNAME")},
+    {__path__ = "/var/log/host/auth.log", job = "auth", host = env("HOSTNAME")},
+    {__path__ = "/var/log/host/kern.log", job = "kernel", host = env("HOSTNAME")},
+    
+    // Add your custom service logs here:
+    // {__path__ = "/var/log/host/myservice/*.log", job = "myservice", host = env("HOSTNAME")},
+    // {__path__ = "/var/log/host/nginx/access.log", job = "nginx-access", host = env("HOSTNAME")},
+    // {__path__ = "/var/log/host/nginx/error.log", job = "nginx-error", host = env("HOSTNAME")},
+  ]
+}
+
+loki.source.file "host_logs" {
+  targets    = local.file_match.host_logs.targets
+  forward_to = [loki.process.host_logs.receiver]
+}
+
+loki.process "host_logs" {
+  forward_to = [loki.write.default.receiver]
+  
+  // No timestamp parsing - Loki will use ingestion time
+  // Host log formats vary too much for reliable parsing
+}
+
+// =============================================================================
+// SECTION 4: ALERTING
+// =============================================================================
+// Alloy can evaluate alerting rules and send to Alertmanager
+// For this setup, we'll use Grafana's built-in alerting instead
+// =============================================================================
+
+// If you want Alloy-based alerting with Alertmanager, uncomment below:
+
+// prometheus.rules "alerts" {
+//   rules = [
+//     {
+//       alert = "HighCPUUsage",
+//       expr  = "100 - (avg by(instance) (irate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100) > 80",
+//       for   = "5m",
+//       labels = {
+//         severity = "warning",
+//       },
+//       annotations = {
+//         summary     = "High CPU usage detected",
+//         description = "CPU usage is above 80% for more than 5 minutes on {{ $labels.instance }}",
+//       },
+//     },
+//   ]
+// }
+
+// =============================================================================
+// SECTION 5: ADDITIONAL OPTIONAL COMPONENTS
+// =============================================================================
+
+// ---------------------------------------------------------------------------
+// 5.1: OTLP Receiver (for OpenTelemetry traces if needed)
+// ---------------------------------------------------------------------------
+// Uncomment if you want to receive OTLP traces
+
+// otelcol.receiver.otlp "default" {
+//   grpc {
+//     endpoint = "0.0.0.0:4317"
+//   }
+//   http {
+//     endpoint = "0.0.0.0:4318"
+//   }
+//   output {
+//     traces = [otelcol.exporter.otlp.tempo.input]
+//   }
+// }

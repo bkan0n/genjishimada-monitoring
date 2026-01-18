@@ -1,0 +1,44 @@
+# =============================================================================
+# PROMETHEUS CONFIGURATION
+# =============================================================================
+# Prometheus acts as the metrics storage backend
+# Alloy collects metrics and sends them here via remote write
+# Prometheus does NOT scrape anything directly - Alloy handles all collection
+# =============================================================================
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  
+  # Labels to add to all metrics
+  external_labels:
+    monitor: 'alloy-stack'
+
+# =============================================================================
+# ALERTING (Optional - uncomment if using Alertmanager)
+# =============================================================================
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets:
+#           - alertmanager:9093
+
+# =============================================================================
+# RULE FILES (Optional - uncomment if using recording/alerting rules)
+# =============================================================================
+# rule_files:
+#   - /etc/prometheus/rules/*.yml
+
+# =============================================================================
+# SCRAPE CONFIGS
+# =============================================================================
+# We don't need to scrape anything - Alloy sends all metrics via remote_write
+# But we keep a minimal config for Prometheus self-monitoring
+# =============================================================================
+
+scrape_configs:
+  # Prometheus self-monitoring (optional, for debugging)
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+    scrape_interval: 30s

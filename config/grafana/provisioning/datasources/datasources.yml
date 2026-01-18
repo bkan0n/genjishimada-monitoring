@@ -1,0 +1,74 @@
+# =============================================================================
+# GRAFANA DATASOURCES PROVISIONING
+# =============================================================================
+# Auto-configures data sources on Grafana startup
+# =============================================================================
+
+apiVersion: 1
+
+# Delete datasources not in this config
+deleteDatasources: []
+
+datasources:
+  # ---------------------------------------------------------------------------
+  # PROMETHEUS - Metrics Storage
+  # ---------------------------------------------------------------------------
+  # Stores all metrics collected by Alloy (container, host, services)
+  # ---------------------------------------------------------------------------
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    uid: prometheus
+    editable: false
+    jsonData:
+      httpMethod: POST
+      # Prometheus type
+      prometheusType: Prometheus
+      prometheusVersion: 2.45.0
+      # Timeout settings
+      timeInterval: 15s
+      queryTimeout: 60s
+      # Incremental querying for better performance
+      incrementalQuerying: true
+      incrementalQueryOverlapWindow: 10m
+
+  # ---------------------------------------------------------------------------
+  # LOKI - Logs
+  # ---------------------------------------------------------------------------
+  # All logs from containers and host services
+  # ---------------------------------------------------------------------------
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    uid: loki
+    editable: false
+    jsonData:
+      httpMethod: GET
+      # Max lines per query
+      maxLines: 1000
+      # Timeout
+      timeout: 60
+      # Derived fields for trace correlation (optional)
+      derivedFields:
+        - name: TraceID
+          matcherRegex: "traceID=(\\w+)"
+          url: "$${__value.raw}"
+          datasourceUid: tempo
+          matcherType: regex
+
+  # ---------------------------------------------------------------------------
+  # ALERTMANAGER (if using external alertmanager)
+  # ---------------------------------------------------------------------------
+  # Uncomment if you add an Alertmanager container
+  # ---------------------------------------------------------------------------
+  # - name: Alertmanager
+  #   type: alertmanager
+  #   access: proxy
+  #   url: http://alertmanager:9093
+  #   uid: alertmanager
+  #   editable: false
+  #   jsonData:
+  #     implementation: prometheus

@@ -1,0 +1,196 @@
+version: "3.8"
+
+# =============================================================================
+# GRAFANA ALLOY MONITORING STACK
+# =============================================================================
+# This stack provides:
+# - Metrics collection (replaces Prometheus)
+# - Log collection from Docker containers
+# - Log collection from host system/services
+# - Alerting capabilities
+# - Full Grafana setup with OAuth
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # GRAFANA ALLOY - Unified Telemetry Collector
+  # ===========================================================================
+  # Alloy replaces: Prometheus, Promtail, Grafana Agent
+  # It collects metrics AND logs, then forwards them appropriately
+  # ===========================================================================
+  alloy:
+    image: grafana/alloy:latest
+    container_name: alloy
+    restart: unless-stopped
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      # Alloy configuration
+      - ./config/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      
+      # For Docker container discovery and log collection
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      
+      # For host metrics (node_exporter functionality built into Alloy)
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/host/root:ro
+      
+      # For collecting logs from non-Docker services on the host
+      - /var/log:/var/log/host:ro
+      
+      # For systemd journal access (service logs)
+      - /var/log/journal:/var/log/journal:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+      
+      # Persistent storage for Alloy's internal metrics database
+      - alloy-data:/var/lib/alloy/data
+    environment:
+      - HOSTNAME=${HOSTNAME:-monitoring-server}
+    networks:
+      - monitoring-internal
+      - caddy-network
+    depends_on:
+      - loki
+    privileged: true  # Required for full host metrics access
+
+  # ===========================================================================
+  # LOKI - Log Aggregation Backend
+  # ===========================================================================
+  # Loki stores and indexes logs collected by Alloy
+  # Think of it like "Prometheus for logs"
+  # ===========================================================================
+  loki:
+    image: grafana/loki:latest
+    container_name: loki
+    restart: unless-stopped
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./config/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki-data:/loki
+    networks:
+      - monitoring-internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3100/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ===========================================================================
+  # cADVISOR - Container Metrics Exporter
+  # ===========================================================================
+  # Provides detailed container metrics that Alloy scrapes
+  # ===========================================================================
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.51.0
+    container_name: cadvisor
+    restart: unless-stopped
+    command:
+      - '--docker_only=true'  # Only monitor Docker containers
+      - '--housekeeping_interval=15s'
+      - '--disable_metrics=advtcp,cpu_topology,hugetlb,memory_numa,referenced_memory,resctrl,sched,tcp,udp'
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    devices:
+      - /dev/kmsg
+    privileged: true
+    networks:
+      - monitoring-internal
+    # Not exposing port externally - Alloy scrapes it internally
+
+  # ===========================================================================
+  # PROMETHEUS - Metrics Storage Backend
+  # ===========================================================================
+  # Stores metrics collected by Alloy and provides PromQL query interface
+  # ===========================================================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.enable-remote-write-receiver'  # Accept remote writes from Alloy
+      - '--web.enable-lifecycle'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+    volumes:
+      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks:
+      - monitoring-internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:9090/-/healthy || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ===========================================================================
+  # GRAFANA - Visualization & Alerting UI
+  # ===========================================================================
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    restart: unless-stopped
+    volumes:
+      # Main configuration file
+      - ./config/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      
+      # Provisioning (auto-setup datasources, dashboards, alerts)
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      
+      # Pre-built dashboards
+      - ./dashboards:/var/lib/grafana/dashboards:ro
+      
+      # Persistent data (users, orgs, dashboard edits, etc.)
+      - grafana-data:/var/lib/grafana
+    environment:
+      # These can override grafana.ini settings if needed
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-piechart-panel
+    networks:
+      - monitoring-internal
+      - caddy-network
+    depends_on:
+      loki:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+      alloy:
+        condition: service_started
+
+# =============================================================================
+# VOLUMES - Persistent Storage
+# =============================================================================
+volumes:
+  alloy-data:
+    name: alloy-data
+  loki-data:
+    name: loki-data
+  prometheus-data:
+    name: prometheus-data
+  grafana-data:
+    name: grafana-data
+
+# =============================================================================
+# NETWORKS
+# =============================================================================
+networks:
+  # Internal network for monitoring components
+  monitoring-internal:
+    name: monitoring-internal
+    driver: bridge
+  
+  # External network for reverse proxy access
+  caddy-network:
+    external: true

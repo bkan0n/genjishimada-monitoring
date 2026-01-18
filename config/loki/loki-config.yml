@@ -1,0 +1,97 @@
+# =============================================================================
+# LOKI CONFIGURATION
+# =============================================================================
+# Loki is the log storage and query backend
+# Alloy collects logs and sends them here
+# =============================================================================
+
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: info
+
+# =============================================================================
+# COMMON SETTINGS
+# =============================================================================
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+# =============================================================================
+# QUERY RANGE SETTINGS
+# =============================================================================
+query_range:
+  results_cache:
+    cache:
+      embedded_cache:
+        enabled: true
+        max_size_mb: 100
+
+# =============================================================================
+# RULER (for alerting rules in Loki)
+# =============================================================================
+ruler:
+  alertmanager_url: http://localhost:9093
+  enable_api: true
+  enable_alertmanager_v2: true
+
+# =============================================================================
+# SCHEMA CONFIG - How data is indexed and stored
+# =============================================================================
+schema_config:
+  configs:
+    - from: 2020-10-24
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+# =============================================================================
+# LIMITS CONFIG - Rate limits and query limits
+# =============================================================================
+limits_config:
+  # Ingestion limits
+  ingestion_rate_mb: 10
+  ingestion_burst_size_mb: 20
+  per_stream_rate_limit: 3MB
+  per_stream_rate_limit_burst: 15MB
+  
+  # Query limits
+  max_query_parallelism: 32
+  max_query_series: 500
+  max_entries_limit_per_query: 5000
+  
+  # Retention
+  retention_period: 744h  # 31 days
+  
+  # Allow structured metadata
+  allow_structured_metadata: true
+
+# =============================================================================
+# COMPACTOR - Background data management
+# =============================================================================
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 2h
+  retention_delete_worker_count: 150
+  delete_request_store: filesystem
+
+# =============================================================================
+# ANALYTICS - Disable phone-home
+# =============================================================================
+analytics:
+  reporting_enabled: false
