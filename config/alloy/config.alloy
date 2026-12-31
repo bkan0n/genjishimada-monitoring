@@ -125,7 +125,7 @@ prometheus.relabel "node" {
   // Add hostname label
   rule {
     target_label = "instance"
-    replacement  = env("HOSTNAME")
+    replacement  = sys.env("HOSTNAME")
   }
 }
 
@@ -285,7 +285,7 @@ loki.source.journal "systemd" {
   // Labels added to all journal entries
   labels = {
     job  = "systemd",
-    host = env("HOSTNAME"),
+    host = sys.env("HOSTNAME"),
   }
   
   // Read from both persistent and volatile journal locations
@@ -355,14 +355,14 @@ loki.process "journald" {
 local.file_match "host_logs" {
   path_targets = [
     // System logs
-    {__path__ = "/var/log/host/syslog", job = "syslog", host = env("HOSTNAME")},
-    {__path__ = "/var/log/host/auth.log", job = "auth", host = env("HOSTNAME")},
-    {__path__ = "/var/log/host/kern.log", job = "kernel", host = env("HOSTNAME")},
+    {__path__ = "/var/log/host/syslog", job = "syslog", host = sys.env("HOSTNAME")},
+    {__path__ = "/var/log/host/auth.log", job = "auth", host = sys.env("HOSTNAME")},
+    {__path__ = "/var/log/host/kern.log", job = "kernel", host = sys.env("HOSTNAME")},
     
     // Add your custom service logs here:
-    // {__path__ = "/var/log/host/myservice/*.log", job = "myservice", host = env("HOSTNAME")},
-    // {__path__ = "/var/log/host/nginx/access.log", job = "nginx-access", host = env("HOSTNAME")},
-    // {__path__ = "/var/log/host/nginx/error.log", job = "nginx-error", host = env("HOSTNAME")},
+    // {__path__ = "/var/log/host/myservice/*.log", job = "myservice", host = sys.env("HOSTNAME")},
+    // {__path__ = "/var/log/host/nginx/access.log", job = "nginx-access", host = sys.env("HOSTNAME")},
+    // {__path__ = "/var/log/host/nginx/error.log", job = "nginx-error", host = sys.env("HOSTNAME")},
   ]
 }
 

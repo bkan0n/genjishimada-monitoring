@@ -1,0 +1,79 @@
+name: Deployment
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monitoring-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      GRAFANA_ADMIN_PASSWORD: validate-only
+      HOSTNAME: validate-only
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that nothing is mounted from this folder
+        run: |
+          docker compose config --format json > /tmp/compose.json
+          if jq -r '.services[].volumes[]?.source // empty' /tmp/compose.json | grep -F "$PWD"; then
+            echo "::error::These files won't exist on the server. Add them in the Dockerfile instead."
+            exit 1
+          fi
+
+      - name: Build
+        run: docker compose build
+
+      - name: Check configs
+        run: |
+          docker run --rm --entrypoint promtool grafana-prometheus check config /etc/prometheus/prometheus.yml
+          docker run --rm grafana-loki -config.file=/etc/loki/loki-config.yml -verify-config
+          docker run --rm grafana-alloy validate /etc/alloy/config.alloy
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    env:
+      SSH_KEY: ${{ secrets.SERVER_HOST_SSH_PRIVATE_KEY }}
+      SSH_HOST: ${{ secrets.SERVER_HOST_IP }}
+      SSH_USER: ${{ secrets.SERVER_HOST_USER }}
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+      OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID || secrets.OP_ENVIRONMENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that all settings are present
+        run: |
+          for name in SSH_KEY SSH_HOST SSH_USER OP_SERVICE_ACCOUNT_TOKEN OP_ENVIRONMENT_ID; do
+            [ -n "${!name}" ] || { echo "::error::The value for $name is missing."; exit 1; }
+          done
+
+      - name: Set up Docker context for prod
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077 && printf '%s\n' "$SSH_KEY" > ~/.ssh/id_rsa)
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          docker context create prod-server --docker "host=ssh://$SSH_USER@$SSH_HOST"
+          docker context use prod-server
+
+      - name: Install 1Password CLI
+        uses: 1password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
+        with:
+          version: 2.44.0
+
+      # Every image is built before any container is touched.
+      # HOSTNAME is unset first so that, if it is ever missing from 1Password,
+      # the deploy fails instead of using the runner's own hostname.
+      - name: Deploy
+        run: |
+          env -u HOSTNAME op run --environment "$OP_ENVIRONMENT_ID" -- \
+            docker compose up -d --build --wait --wait-timeout 180

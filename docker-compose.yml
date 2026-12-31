@@ -1,4 +1,5 @@
-version: "3.8"
+# Fixed so deploys from any folder manage the same containers.
+name: grafana
 
 # =============================================================================
 # GRAFANA ALLOY MONITORING STACK
@@ -19,7 +20,9 @@ services:
   # It collects metrics AND logs, then forwards them appropriately
   # ===========================================================================
   alloy:
-    image: grafana/alloy:latest
+    build:
+      context: .
+      target: alloy
     container_name: alloy
     restart: unless-stopped
     command:
@@ -28,9 +31,6 @@ services:
       - --storage.path=/var/lib/alloy/data
       - /etc/alloy/config.alloy
     volumes:
-      # Alloy configuration
-      - ./config/alloy/config.alloy:/etc/alloy/config.alloy:ro
-      
       # For Docker container discovery and log collection
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
@@ -51,7 +51,7 @@ services:
       # Persistent storage for Alloy's internal metrics database
       - alloy-data:/var/lib/alloy/data
     environment:
-      - HOSTNAME=${HOSTNAME:-monitoring-server}
+      - HOSTNAME=${HOSTNAME:?set HOSTNAME}
     networks:
       - monitoring-internal
       - caddy-network
@@ -66,12 +66,13 @@ services:
   # Think of it like "Prometheus for logs"
   # ===========================================================================
   loki:
-    image: grafana/loki:latest
+    build:
+      context: .
+      target: loki
     container_name: loki
     restart: unless-stopped
     command: -config.file=/etc/loki/loki-config.yml
     volumes:
-      - ./config/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
       - loki-data:/loki
     networks:
       - monitoring-internal
@@ -115,7 +116,9 @@ services:
   # Stores metrics collected by Alloy and provides PromQL query interface
   # ===========================================================================
   prometheus:
-    image: prom/prometheus:latest
+    build:
+      context: .
+      target: prometheus
     container_name: prometheus
     restart: unless-stopped
     command:
@@ -127,7 +130,6 @@ services:
       - '--web.console.libraries=/etc/prometheus/console_libraries'
       - '--web.console.templates=/etc/prometheus/consoles'
     volumes:
-      - ./config/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
     networks:
       - monitoring-internal
@@ -142,24 +144,17 @@ services:
   # GRAFANA - Visualization & Alerting UI
   # ===========================================================================
   grafana:
-    image: grafana/grafana:latest
+    build:
+      context: .
+      target: grafana
     container_name: grafana
     restart: unless-stopped
     volumes:
-      # Main configuration file
-      - ./config/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
-      
-      # Provisioning (auto-setup datasources, dashboards, alerts)
-      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
-      
-      # Pre-built dashboards
-      - ./dashboards:/var/lib/grafana/dashboards:ro
-      
       # Persistent data (users, orgs, dashboard edits, etc.)
       - grafana-data:/var/lib/grafana
     environment:
       # These can override grafana.ini settings if needed
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}
       - GF_INSTALL_PLUGINS=grafana-clock-panel,grafana-piechart-panel
     networks:
       - monitoring-internal
@@ -175,15 +170,21 @@ services:
 # =============================================================================
 # VOLUMES - Persistent Storage
 # =============================================================================
+# External so that a deploy can only reuse the existing data: Compose never creates
+# or deletes these, and stops with an error if one is missing.
 volumes:
   alloy-data:
     name: alloy-data
+    external: true
   loki-data:
     name: loki-data
+    external: true
   prometheus-data:
     name: prometheus-data
+    external: true
   grafana-data:
     name: grafana-data
+    external: true
 
 # =============================================================================
 # NETWORKS

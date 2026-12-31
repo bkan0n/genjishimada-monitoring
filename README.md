@@ -22,34 +22,39 @@ A complete monitoring solution using Grafana Alloy as the unified telemetry coll
 - ✅ **Keycloak OAuth** - Pre-configured for your Keycloak instance
 - ✅ **Pre-built dashboards** - Docker, Host, Logs
 
-## Quick Start
+## Deployment
 
-### 1. Prerequisites
+A push to `main` runs `.github/workflows/deploy.yml`, which builds the images and starts the stack on the server over a remote Docker context. The server needs no checkout, compose file or `.env`. Pull requests only run the checks.
+
+### 1. Settings
+
+The stack's settings live in the 1Password Environment `vps-monitoring-prod` and are loaded at deploy time:
+
+| Name | Purpose |
+|------|---------|
+| `HOSTNAME` | Label for host metrics and logs. Changing it makes the server show up as a new host |
+| `GRAFANA_ADMIN_PASSWORD` | Used only the first time Grafana starts with an empty data volume |
+
+GitHub Actions needs these to reach 1Password and the server:
+
+| Name | Kind | Purpose |
+|------|------|---------|
+| `OP_SERVICE_ACCOUNT_TOKEN` | Secret | 1Password service account that can read only that Environment |
+| `OP_ENVIRONMENT_ID` | Secret or variable | The Environment's ID, not its name |
+| `SERVER_HOST_SSH_PRIVATE_KEY`, `SERVER_HOST_IP`, `SERVER_HOST_USER` | Secrets | SSH access to the server |
+
+### 2. What must already exist on the server
+
+The network and the data volumes are external, so a deploy never creates or deletes them. On a new server, create them once:
 
 ```bash
-# Ensure Docker and Docker Compose are installed
-docker --version
-docker compose version
-
-# Create the external network if it doesn't exist
 docker network create caddy-network
+for v in alloy loki prometheus grafana; do docker volume create "$v-data"; done
 ```
 
-### 2. Configure Environment
+### 3. Change config
 
-```bash
-cd alloy-stack
-cp .env.example .env
-
-# Edit .env with your hostname
-nano .env
-```
-
-### 3. Deploy
-
-```bash
-docker compose up -d
-```
+Config files and dashboards are copied into the images by the `Dockerfile`. Edit them here and merge to `main`. Grafana saves dashboard edits made in its UI to its own database, so export those back to `dashboards/` to keep them.
 
 ### 4. Access
 
@@ -96,10 +101,7 @@ local.file_match "host_logs" {
 }
 ```
 
-Then restart Alloy:
-```bash
-docker compose restart alloy
-```
+Then merge to `main` to deploy it.
 
 ## Architecture
 
@@ -225,7 +227,7 @@ To change roles, create these roles in Keycloak:
 
 ```bash
 # Stop services
-docker compose down
+docker stop grafana alloy prometheus loki
 
 # Backup volumes
 docker run --rm -v prometheus-data:/data -v $(pwd):/backup alpine tar czf /backup/prometheus-backup.tar.gz /data
@@ -233,15 +235,12 @@ docker run --rm -v loki-data:/data -v $(pwd):/backup alpine tar czf /backup/loki
 docker run --rm -v grafana-data:/data -v $(pwd):/backup alpine tar czf /backup/grafana-backup.tar.gz /data
 
 # Start services
-docker compose up -d
+docker start loki prometheus alloy grafana
 ```
 
 ### Update Images
 
-```bash
-docker compose pull
-docker compose up -d
-```
+Change the version and digest in the `Dockerfile` (and the cAdvisor tag in `docker-compose.yml`), then merge to `main`.
 
 ### Clean Up Old Data
 
